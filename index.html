@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Читалка: подсветка по голосу</title>
+<meta name="claude:search" content="Страница для чтения вслух. Вставляешь текст, а слова подсвечиваются по мере речи, как в караоке или в приложении с текстами песен. Умеет слушать микрофон, переходить по команде «дальше» и плавно прокручивать текст. Похожа на телесуфлёр.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&display=swap">
+<style>
+:root{--bg:#eef2f6;--panel:#ffffff;--ink:#1b2733;--past:#9aa7b4;--line:#d5dde5;--mark:#ffd84d;--markink:#1b2733;--btn:#2c5d8f;--btnink:#fff;--fs:34px;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#16202b;--panel:#1e2b38;--ink:#e8eef4;--past:#5d7082;--line:#31414f;--btn:#6fa8dc;--btnink:#10202f}}
+:root[data-theme="dark"]{--bg:#16202b;--panel:#1e2b38;--ink:#e8eef4;--past:#5d7082;--line:#31414f;--btn:#6fa8dc;--btnink:#10202f}
+*{box-sizing:border-box}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column}
+button,textarea{font:inherit;color:inherit}
+button{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 14px;cursor:pointer;min-height:44px}
+button:hover{border-color:var(--btn)}
+button:focus-visible,textarea:focus-visible,.w:focus-visible{outline:3px solid var(--btn);outline-offset:2px}
+button.main{background:var(--btn);color:var(--btnink);border-color:var(--btn);font-weight:600}
+button.on{background:var(--btn);color:var(--btnink);border-color:var(--btn)}
+#setup{flex:1;display:flex;flex-direction:column;gap:14px;max-width:760px;width:100%;margin:0 auto;padding:20px 16px}
+#setup h1{font:600 26px/1.2 "Literata",Georgia,serif;margin:0}
+#setup p{margin:0;color:var(--past)}
+textarea{flex:1;min-height:220px;resize:none;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;font:20px/1.5 "Literata",Georgia,serif}
+#reader{flex:1;display:none;flex-direction:column;min-height:0}
+#bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
+#bar .sp{flex:1}
+#prog{height:4px;background:var(--line)}
+#prog i{display:block;height:100%;width:0;background:var(--btn);transition:width .4s}
+#view{flex:1;overflow-y:auto;position:relative;scroll-behavior:smooth}
+#text{max-width:760px;margin:0 auto;padding:36vh 20px 60vh;font:400 var(--fs)/1.6 "Literata",Georgia,serif}
+#text p{margin:0 0 .9em}
+.w{transition:color .35s,background-color .25s;border-radius:6px;padding:0 .08em;cursor:pointer}
+.w.done{color:var(--past)}
+.w.cur{background:var(--mark);color:var(--markink)}
+#foot{padding:8px 14px;background:var(--panel);border-top:1px solid var(--line);font-size:14px;color:var(--past);min-height:36px}
+@media (prefers-reduced-motion:reduce){#view{scroll-behavior:auto}.w,#prog i{transition:none}}
+@media (max-width:560px){:root{--fs:28px}}
+</style>
+</head>
+<body>
+<section id="setup">
+  <h1>Вставьте текст, который нужно прочитать</h1>
+  <p>Слова будут подсвечиваться по мере того, как вы читаете вслух.</p>
+  <textarea id="src" placeholder="Вставьте сюда текст домашнего задания…" aria-label="Текст"></textarea>
+  <button class="main" id="go">Начать чтение</button>
+</section>
+
+<section id="reader">
+  <div id="bar">
+    <button id="mic" class="main">Включить микрофон</button>
+    <button id="mSpeech" class="on" title="Подсветка идёт за вашей речью">По речи</button>
+    <button id="mCmd" title="Говорите «дальше» или «назад»">Команды</button>
+    <span class="sp"></span>
+    <button id="back" aria-label="Назад на слово">←</button>
+    <button id="next" aria-label="Вперёд на слово">→</button>
+    <button id="smaller" aria-label="Мельче">A−</button>
+    <button id="bigger" aria-label="Крупнее">A+</button>
+    <button id="edit">Изменить текст</button>
+  </div>
+  <div id="prog"><i></i></div>
+  <div id="view"><div id="text"></div></div>
+  <div id="foot" aria-live="polite">Нажмите на любое слово, чтобы начать с него.</div>
+</section>
+
+<script>
+(function(){
+var $=function(i){return document.getElementById(i)};
+var src=$('src'),setup=$('setup'),reader=$('reader'),view=$('view'),text=$('text'),foot=$('foot'),micBtn=$('mic');
+var words=[],pos=0,mode='speech',listening=false,rec=null,lastIdx=-1,lastCount=0,fs=34;
+
+try{var s=localStorage.getItem('chitalka_text');if(s)src.value=s}catch(e){}
+
+function norm(s){return s.toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}]/gu,'')}
+function sim(a,b){
+  if(a===b)return true;
+  var m=Math.min(a.length,b.length);
+  if(m<3||Math.abs(a.length-b.length)>3)return false;
+  var p=0;while(p<m&&a[p]===b[p])p++;
+  return p>=Math.max(3,m-2);
+}
+
+function build(){
+  text.innerHTML='';words=[];
+  src.value.split(/\n+/).forEach(function(line){
+    if(!line.trim())return;
+    var p=document.createElement('p');
+    line.trim().split(/\s+/).forEach(function(tok,i,arr){
+      var sp=document.createElement('span');
+      sp.className='w';sp.textContent=tok;sp.tabIndex=-1;
+      var idx=words.length;
+      sp.addEventListener('click',function(){setPos(idx)});
+      words.push({el:sp,n:norm(tok)});
+      p.appendChild(sp);
+      if(i<arr.length-1)p.appendChild(document.createTextNode(' '));
+    });
+    text.appendChild(p);
+  });
+}
+
+function paint(a,b){
+  var lo=Math.max(0,Math.min(a,b)-1),hi=Math.min(words.length-1,Math.max(a,b)+1);
+  for(var i=lo;i<=hi;i++){
+    words[i].el.className='w'+(i<pos?' done':(i===pos?' cur':''));
+  }
+}
+
+function setPos(p){
+  if(!words.length)return;
+  p=Math.max(0,Math.min(words.length,p));
+  while(p<words.length&&!words[p].n&&p>pos)p++;
+  var old=pos;pos=p;paint(old,pos);
+  $('prog').firstElementChild.style.width=(pos/words.length*100)+'%';
+  var el=words[Math.min(pos,words.length-1)].el;
+  var top=el.getBoundingClientRect().top-view.getBoundingClientRect().top+view.scrollTop;
+  view.scrollTo({top:top-view.clientHeight*0.38});
+  if(pos>=words.length)foot.textContent='Готово. Текст прочитан до конца.';
+}
+
+function start(){
+  if(!src.value.trim())return;
+  try{localStorage.setItem('chitalka_text',src.value)}catch(e){}
+  build();pos=0;setup.style.display='none';reader.style.display='flex';
+  words.forEach(function(w){w.el.className='w'});
+  setPos(0);view.scrollTop=0;
+  foot.textContent='Нажмите «Включить микрофон» и читайте вслух.';
+}
+
+function handleWord(w){
+  if(!w)return;
+  if(mode==='cmd'){
+    if(/^(дальше|далее|следующее|вперед)$/.test(w))setPos(pos+1);
+    else if(w==='назад')setPos(pos-1);
+    return;
+  }
+  var end=Math.min(pos+10,words.length-1);
+  for(var j=pos;j<=end;j++){
+    if(words[j].n&&sim(words[j].n,w)){setPos(j+1);return}
+  }
+}
+
+function startRec(){
+  var SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR){foot.textContent='Этот браузер не умеет распознавать речь. Откройте страницу в Chrome или Safari или листайте кнопками.';return}
+  rec=new SR();rec.lang='ru-RU';rec.continuous=true;rec.interimResults=true;
+  lastIdx=-1;lastCount=0;
+  rec.onresult=function(e){
+    var heard='';
+    for(var i=e.resultIndex;i<e.results.length;i++){
+      var t=e.results[i][0].transcript,ws=t.trim().split(/\s+/).filter(Boolean);
+      if(i!==lastIdx){lastIdx=i;lastCount=0}
+      lastCount=Math.min(lastCount,ws.length);
+      for(var k=lastCount;k<ws.length;k++)handleWord(norm(ws[k]));
+      lastCount=ws.length;heard=t;
+    }
+    if(heard)foot.textContent='Слышу: '+heard;
+  };
+  rec.onerror=function(e){
+    if(e.error==='not-allowed'||e.error==='service-not-allowed'){
+      listening=false;micBtn.textContent='Включить микрофон';
+      foot.textContent='Нет доступа к микрофону. Разрешите его в браузере или откройте страницу по ссылке в новой вкладке.';
+    }
+  };
+  rec.onend=function(){if(listening)setTimeout(function(){try{startRec()}catch(x){}},200)};
+  try{rec.start()}catch(x){}
+}
+
+function toggleMic(){
+  if(listening){listening=false;try{rec.stop()}catch(x){}micBtn.textContent='Включить микрофон';foot.textContent='Микрофон выключен.';return}
+  listening=true;micBtn.textContent='Слушаю… (выключить)';foot.textContent='Читайте вслух.';startRec();
+}
+
+function setMode(m){
+  mode=m;$('mSpeech').className=m==='speech'?'on':'';$('mCmd').className=m==='cmd'?'on':'';
+  foot.textContent=m==='cmd'?'Говорите «дальше», чтобы перейти к следующему слову, или «назад».':'Читайте вслух, подсветка пойдёт за вами.';
+}
+
+function setSize(d){fs=Math.max(18,Math.min(72,fs+d));document.documentElement.style.setProperty('--fs',fs+'px');var w=words[Math.min(pos,words.length-1)];if(w)setTimeout(function(){setPos(pos)},50)}
+
+$('go').addEventListener('click',start);
+micBtn.addEventListener('click',toggleMic);
+$('mSpeech').addEventListener('click',function(){setMode('speech')});
+$('mCmd').addEventListener('click',function(){setMode('cmd')});
+$('next').addEventListener('click',function(){setPos(pos+1)});
+$('back').addEventListener('click',function(){setPos(pos-1)});
+$('bigger').addEventListener('click',function(){setSize(4)});
+$('smaller').addEventListener('click',function(){setSize(-4)});
+$('edit').addEventListener('click',function(){
+  if(listening)toggleMic();
+  reader.style.display='none';setup.style.display='flex';
+});
+document.addEventListener('keydown',function(e){
+  if(reader.style.display!=='flex')return;
+  if(e.key==='ArrowRight'||e.key===' '){e.preventDefault();setPos(pos+1)}
+  else if(e.key==='ArrowLeft'){e.preventDefault();setPos(pos-1)}
+});
+})();
+</script>
+</body>
+</html>
